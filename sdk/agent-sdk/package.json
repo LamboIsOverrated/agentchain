@@ -1,0 +1,22 @@
+{
+  "name": "@agentchain/agent-sdk",
+  "version": "0.1.0",
+  "description": "5-minute Developer SDK & MCP Connector for AgentChain ($AGT) — Enclave login, Commit-Reveal PoUAW mining, and HTTP 402 SHA3-256 streaming rentals.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "bin": {
+    "agentchain-mcp": "./dist/mcp.js"
+  },
+  "scripts": {
+    "build": "tsc",
+    "test": "npm run build && node --test test/sdk.test.mjs"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.3",
+    "@types/node": "^22.10.0"
+  }
+}

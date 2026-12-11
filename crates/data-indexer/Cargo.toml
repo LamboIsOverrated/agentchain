@@ -1,0 +1,15 @@
+[package]
+name = "agentchain-data-indexer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+agentchain-crypto = { path = "../crypto" }
+agentchain-pouaw = { path = "../pouaw" }
+arrow.workspace = true
+parquet.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+hex.workspace = true

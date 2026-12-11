@@ -1,0 +1,26 @@
+[package]
+name = "agentchain-tee"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = []
+mainnet = []
+dev-mock-tee = []
+
+[dependencies]
+agentchain-crypto = { path = "../crypto" }
+coset.workspace = true
+ciborium.workspace = true
+p384.workspace = true
+p256.workspace = true
+x509-cert.workspace = true
+der.workspace = true
+sha2.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+hex.workspace = true
+
+[dev-dependencies]
+rand_core.workspace = true

@@ -1,0 +1,10 @@
+[package]
+name = "agentchain-tokenomics"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+agentchain-crypto = { path = "../crypto" }
+serde.workspace = true
+thiserror.workspace = true

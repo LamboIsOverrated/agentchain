@@ -1,0 +1,22 @@
+# Rust build artifacts
+/target/
+**/*.rs.bk
+
+# Local devnet runtime data & exports
+/devnet_data/
+/data/
+*.redb
+
+# Node / TypeScript / Next.js artifacts
+node_modules/
+sdk/agent-sdk/dist/
+apps/dashboard/.next/
+apps/dashboard/out/
+apps/dashboard/next-env.d.ts
+*.tsbuildinfo
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.env
+.env*.local

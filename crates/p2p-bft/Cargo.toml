@@ -1,0 +1,21 @@
+[package]
+name = "agentchain-p2p-bft"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = []
+mainnet = ["agentchain-node/mainnet", "agentchain-tee/mainnet"]
+dev-mock-tee = ["agentchain-node/dev-mock-tee", "agentchain-tee/dev-mock-tee"]
+
+[dependencies]
+agentchain-crypto = { path = "../crypto" }
+agentchain-tee = { path = "../tee" }
+agentchain-tokenomics = { path = "../tokenomics" }
+agentchain-node = { path = "../node" }
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+hex.workspace = true

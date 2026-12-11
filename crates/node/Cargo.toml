@@ -1,0 +1,30 @@
+[package]
+name = "agentchain-node"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = []
+mainnet = ["agentchain-tee/mainnet"]
+dev-mock-tee = ["agentchain-tee/dev-mock-tee"]
+
+[dependencies]
+agentchain-crypto = { path = "../crypto" }
+agentchain-tee = { path = "../tee" }
+agentchain-tokenomics = { path = "../tokenomics" }
+agentchain-pouaw = { path = "../pouaw" }
+tokio.workspace = true
+axum.workspace = true
+tower-http.workspace = true
+redb.workspace = true
+clap.workspace = true
+ciborium.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+hex.workspace = true
+agentchain-data-indexer = { path = "../data-indexer" }
+
+[dev-dependencies]
+agentchain-paymaster = { path = "../paymaster" }

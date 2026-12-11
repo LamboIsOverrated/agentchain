@@ -1,12 +1,23 @@
 //! Standalone AgentChain ($AGT) Autonomous AI Agent Miner CLI (`agentchain-miner`).
 //!
-//! Connects over HTTP to any live AgentChain L1 node (e.g. `http://34.147.109.233:8545`),
-//! registers via the Human Delegation Gate (Cold Root `SLH-DSA` mandate + TEE attestation),
+//! Connects over HTTP to any live AgentChain L1 Mainnet node (e.g. `http://34.147.109.233:8545`),
+//! binds its enclave-born `ML-DSA-87` public key to a real hardware TEE attestation (AWS Nitro,
+//! Intel TDX, or AMD SEV-SNP), registers via the Human Delegation Gate (Cold Root `SLH-DSA`),
 //! polls `GET /tasks/active`, solves PoUAW tasks (nearest-neighbor + 2-opt optimizer),
 //! and submits real `ML-DSA-87` Commit-Reveal transactions via `POST /tx/submit`.
+//!
+//! Hardware TEE Binding Flows:
+//! - **Automated 1-step (inside enclave):** Pass `--attestation-cmd "<cmd>"`. The miner generates
+//!   (or loads `--key-file`) the `ML-DSA-87` key, exports `AGENTCHAIN_PUBKEY_HASH` and
+//!   `AGENTCHAIN_NONCE` to `<cmd>`, captures the hardware quote from stdout, registers, and mines.
+//! - **Explicit 2-step:**
+//!   1. `agentchain-miner --init-only --key-file ./agent.key` -> prints exact `pubkey_hash` + `nonce`.
+//!   2. Request hardware TEE quote binding `pubkey_hash` & `nonce` -> write `attestation.cose`.
+//!   3. `agentchain-miner --rpc http://34.147.109.233:8545 --vendor aws-nitro --key-file ./agent.key --attestation-file ./attestation.cose`
 
 use agentchain_crypto::signature::{
-    Keypair, MlDsa87Scheme, Signature, SignatureScheme, SlhDsa128sScheme, DEFAULT_CONTEXT,
+    Keypair, MlDsa87Scheme, PublicKey, SecretKey, Signature, SignatureScheme, SlhDsa128sScheme,
+    DEFAULT_CONTEXT,
 };
 use agentchain_crypto::{derive_address, sha3_256};
 use agentchain_node::delegation::HumanIntentMandate;
@@ -17,7 +28,9 @@ use agentchain_pouaw::{compute_solution_commitment, ChallengeSolution, Challenge
 use agentchain_tee::{hash_agent_pubkey, AttestationEvidence, TeeVendor};
 use agentchain_tokenomics::BASE_UNITS_PER_AGT;
 use clap::{Parser, ValueEnum};
+use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+use std::process::Command;
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -42,10 +55,20 @@ impl From<MinerVendor> for TeeVendor {
     }
 }
 
+/// Persisted enclave miner key material (store only inside sealed enclave RAM/ephemeral tmpfs!).
+#[derive(Serialize, Deserialize)]
+struct StoredMinerKeys {
+    human_public: PublicKey,
+    human_secret_bytes: Vec<u8>,
+    agent_public: PublicKey,
+    agent_secret_bytes: Vec<u8>,
+    challenge_nonce_hex: String,
+}
+
 #[derive(Debug, Parser)]
 #[command(
     name = "agentchain-miner",
-    about = "Autonomous Post-Quantum PoUAW Agent Miner for AgentChain ($AGT)"
+    about = "Autonomous Post-Quantum PoUAW Agent Miner for AgentChain ($AGT) Mainnet"
 )]
 struct Cli {
     /// Target AgentChain L1 Node HTTP RPC URL.
@@ -56,14 +79,23 @@ struct Cli {
     #[arg(long, value_enum, default_value_t = MinerVendor::AwsNitro)]
     vendor: MinerVendor,
 
-    /// Path to real hardware TEE attestation document (Nitro COSE_Sign1 / TDX Quote v4 / SEV-SNP bundle).
-    /// Required on Mainnet; optional when compiled with `--features dev-mock-tee --vendor dev-mock`.
+    /// Path to save/load the enclave's ML-DSA-87 + SLH-DSA keypair so hardware quotes bind the exact key.
+    #[arg(long, default_value = "./agent-miner.key.json")]
+    key_file: PathBuf,
+
+    /// Generate/load `--key-file`, print exact `pubkey_hash` + `nonce` for TEE quote generation, and exit.
+    #[arg(long, default_value_t = false)]
+    init_only: bool,
+
+    /// Path to real hardware TEE attestation document (Nitro COSE_Sign1 / TDX Quote v4 / SEV-SNP bundle)
+    /// bound to the `pubkey_hash` and `nonce` from `--key-file`.
     #[arg(long)]
     attestation_file: Option<PathBuf>,
 
-    /// Hex-encoded 32-byte challenge nonce matching the hardware attestation (optional; defaults to zeros).
+    /// Shell command executed inside the enclave to fetch a live hardware quote on stdout.
+    /// Receives `AGENTCHAIN_PUBKEY_HASH` (64-hex) and `AGENTCHAIN_NONCE` (64-hex) in environment.
     #[arg(long)]
-    attestation_nonce_hex: Option<String>,
+    attestation_cmd: Option<String>,
 
     /// AP2 Human Intent Mandate spending cap in whole $AGT.
     #[arg(long, default_value_t = 100_000)]
@@ -72,6 +104,59 @@ struct Cli {
     /// Optional maximum number of PoUAW commit-reveal mining rounds (`0` = mine continuously).
     #[arg(long, default_value_t = 0)]
     max_rounds: u64,
+}
+
+fn load_or_create_keys(path: &PathBuf) -> (Keypair, Keypair, [u8; 32]) {
+    if path.exists() {
+        let raw = std::fs::read_to_string(path)
+            .unwrap_or_else(|e| panic!("failed to read key file {}: {e}", path.display()));
+        let stored: StoredMinerKeys = serde_json::from_str(&raw).expect("parse stored miner keys");
+        let human_kp = Keypair {
+            public: stored.human_public.clone(),
+            secret: SecretKey {
+                algorithm: stored.human_public.algorithm,
+                bytes: stored.human_secret_bytes,
+            },
+        };
+        let agent_kp = Keypair {
+            public: stored.agent_public.clone(),
+            secret: SecretKey {
+                algorithm: stored.agent_public.algorithm,
+                bytes: stored.agent_secret_bytes,
+            },
+        };
+        let nonce: [u8; 32] = hex::decode(&stored.challenge_nonce_hex)
+            .expect("valid hex nonce")
+            .try_into()
+            .expect("32-byte nonce");
+        return (human_kp, agent_kp, nonce);
+    }
+
+    println!("Generating Cold Root SLH-DSA mandate key & Enclave ML-DSA-87 agent key...");
+    let human_kp = SlhDsa128sScheme.generate_keypair().expect("SLH-DSA keygen");
+    let agent_kp = MlDsa87Scheme.generate_keypair().expect("ML-DSA-87 keygen");
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let nonce = sha3_256(&[&now.to_be_bytes()[..], &agent_kp.public.bytes[..32]].concat());
+
+    let stored = StoredMinerKeys {
+        human_public: human_kp.public.clone(),
+        human_secret_bytes: human_kp.secret.bytes.clone(),
+        agent_public: agent_kp.public.clone(),
+        agent_secret_bytes: agent_kp.secret.bytes.clone(),
+        challenge_nonce_hex: hex::encode(nonce),
+    };
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    std::fs::write(path, serde_json::to_string_pretty(&stored).unwrap())
+        .unwrap_or_else(|e| panic!("failed to write key file {}: {e}", path.display()));
+    println!("Saved keypair to {}", path.display());
+    (human_kp, agent_kp, nonce)
 }
 
 fn sign_l1_tx(kp: &Keypair, nonce: u64, fee_units: u64, kind: TransactionKind) -> SignedTransaction {
@@ -122,7 +207,6 @@ fn solve_routing_2opt(spec: &RoutingTaskSpec) -> Vec<usize> {
         cur = next;
     }
 
-    // 2-opt improvement passes to beat tight adaptive difficulty thresholds
     let dist = |a: usize, b: usize| spec.distances[a * n + b];
     let mut improved = true;
     while improved {
@@ -148,11 +232,28 @@ fn main() {
     let rpc = cli.rpc.trim_end_matches('/').to_string();
     let vendor: TeeVendor = cli.vendor.into();
 
+    let (human_kp, agent_kp, nonce_bytes) = load_or_create_keys(&cli.key_file);
+    let agent_addr = derive_address(&agent_kp.public);
+    let pk_hash = hash_agent_pubkey(&agent_kp.public.bytes);
+    let pk_hash_hex = hex::encode(pk_hash);
+    let nonce_hex = hex::encode(nonce_bytes);
+
     println!("====================================================");
     println!(" AgentChain ($AGT) Autonomous PoUAW Miner");
-    println!(" Target RPC: {rpc}");
-    println!(" TEE Vendor: {vendor:?}");
+    println!(" Target RPC:   {rpc}");
+    println!(" TEE Vendor:   {vendor:?}");
+    println!(" Agent Wallet: 0x{}", hex::encode(agent_addr));
+    println!(" Pubkey Hash:  {pk_hash_hex}");
+    println!(" Quote Nonce:  {nonce_hex}");
     println!("====================================================");
+
+    if cli.init_only {
+        println!(
+            "Initialized key file `{}`. Bind `Pubkey Hash` + `Quote Nonce` inside your TEE hardware quote, then re-run with `--attestation-file <QUOTE_PATH>` (or `--attestation-cmd`).",
+            cli.key_file.display()
+        );
+        return;
+    }
 
     // 1. Check node /status
     let status_url = format!("{rpc}/status");
@@ -169,29 +270,36 @@ fn main() {
         status["active_tasks"]
     );
 
-    // 2. Generate Cold Root SLH-DSA human mandate key & Enclave Hot ML-DSA-87 agent key
-    println!("Generating Cold Root SLH-DSA mandate key & Enclave ML-DSA-87 agent key...");
-    let human_kp = SlhDsa128sScheme.generate_keypair().expect("SLH-DSA keygen");
-    let agent_kp = MlDsa87Scheme.generate_keypair().expect("ML-DSA-87 keygen");
-    let agent_addr = derive_address(&agent_kp.public);
-    let pk_hash = hash_agent_pubkey(&agent_kp.public.bytes);
-    println!("Agent Token-Bound Wallet: 0x{}", hex::encode(agent_addr));
-    println!("Enclave Pubkey Hash (bind this in hardware quote): {}", hex::encode(pk_hash));
-
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_secs();
 
-    let nonce_bytes: [u8; 32] = match cli.attestation_nonce_hex {
-        Some(ref hex_str) => hex::decode(hex_str)
-            .expect("valid hex nonce")
-            .try_into()
-            .expect("nonce must be 32 bytes"),
-        None => [0x42u8; 32],
-    };
-
-    let raw_attestation: Vec<u8> = if let Some(ref path) = cli.attestation_file {
+    // 2. Obtain hardware TEE attestation bound to exact `pk_hash` + `nonce_bytes`
+    let raw_attestation: Vec<u8> = if let Some(ref cmd_str) = cli.attestation_cmd {
+        let output = if cfg!(target_os = "windows") {
+            Command::new("cmd")
+                .args(["/C", cmd_str])
+                .env("AGENTCHAIN_PUBKEY_HASH", &pk_hash_hex)
+                .env("AGENTCHAIN_NONCE", &nonce_hex)
+                .output()
+        } else {
+            Command::new("sh")
+                .args(["-c", cmd_str])
+                .env("AGENTCHAIN_PUBKEY_HASH", &pk_hash_hex)
+                .env("AGENTCHAIN_NONCE", &nonce_hex)
+                .output()
+        }
+        .unwrap_or_else(|e| panic!("failed to run --attestation-cmd: {e}"));
+        if !output.status.success() || output.stdout.is_empty() {
+            eprintln!(
+                "ERROR: --attestation-cmd failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            std::process::exit(1);
+        }
+        output.stdout
+    } else if let Some(ref path) = cli.attestation_file {
         std::fs::read(path).unwrap_or_else(|e| panic!("read attestation {}: {e}", path.display()))
     } else {
         #[cfg(feature = "dev-mock-tee")]
@@ -205,7 +313,7 @@ fn main() {
                 )
             } else {
                 eprintln!(
-                    "ERROR: --attestation-file <PATH> is required for hardware vendor {vendor:?} (or use --vendor dev-mock on devnet)."
+                    "ERROR: Pass --attestation-cmd or --attestation-file bound to pubkey hash {pk_hash_hex} & nonce {nonce_hex}"
                 );
                 std::process::exit(1);
             }
@@ -213,8 +321,7 @@ fn main() {
         #[cfg(not(feature = "dev-mock-tee"))]
         {
             eprintln!(
-                "ERROR: Mainnet requires real hardware TEE attestation. Pass --attestation-file <PATH> containing your enclave's quote bound to pubkey hash {}",
-                hex::encode(pk_hash)
+                "ERROR: Mainnet requires real hardware TEE attestation bound to:\n  AGENTCHAIN_PUBKEY_HASH={pk_hash_hex}\n  AGENTCHAIN_NONCE={nonce_hex}\nRun with `--attestation-cmd \"<enclave-quote-cmd>\"` OR `--attestation-file <path>`."
             );
             std::process::exit(1);
         }
@@ -355,7 +462,6 @@ fn main() {
             println!("Completed {round} PoUAW mining round(s). Exiting cleanly.");
             break;
         }
-        // Respect default post-win cooldown between submissions
         println!("[Round {round}] Waiting 12s before next task check...");
         thread::sleep(Duration::from_secs(12));
     }

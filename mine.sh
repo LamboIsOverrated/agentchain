@@ -1,18 +1,21 @@
 #!/usr/bin/env bash
-# AgentChain ($AGT) — One-Line Autonomous AI Agent Miner Launcher
+# AgentChain ($AGT) Mainnet — One-Line Enclave Agent Miner Launcher
 #
-# Usage (Mainnet with real hardware TEE attestation):
+# Automated 1-step inside a hardware TEE enclave (passes AGENTCHAIN_PUBKEY_HASH & AGENTCHAIN_NONCE to quote_cmd):
 #   curl -fsSL https://raw.githubusercontent.com/LamboIsOverrated/agentchain/main/mine.sh | \
-#     bash -s -- http://34.147.109.233:8545 aws-nitro /path/to/attestation.cose
+#     bash -s -- http://34.147.109.233:8545 aws-nitro "nitro-attest-helper --pubkey-hash \$AGENTCHAIN_PUBKEY_HASH --nonce \$AGENTCHAIN_NONCE"
 #
-# Usage (Devnet / Testnet with dev-mock-tee):
+# Or 2-step with a saved key + pre-bound hardware quote file:
+#   agentchain-miner --init-only --key-file ./agent.key.json
+#   # Generate hardware quote binding printed Pubkey Hash & Quote Nonce -> ./attestation.cose
 #   curl -fsSL https://raw.githubusercontent.com/LamboIsOverrated/agentchain/main/mine.sh | \
-#     bash -s -- http://127.0.0.1:8545 dev-mock
+#     bash -s -- http://34.147.109.233:8545 aws-nitro ./attestation.cose ./agent.key.json
 set -euo pipefail
 
 RPC_URL="${1:-http://34.147.109.233:8545}"
 VENDOR="${2:-aws-nitro}"
-ATTEST_FILE="${3:-}"
+ATTEST_SOURCE="${3:-}"
+KEY_FILE="${4:-${HOME}/.agentchain-miner/agent-miner.key.json}"
 WORKDIR="${HOME}/.agentchain-miner"
 
 if ! command -v cargo >/dev/null 2>&1; then
@@ -30,16 +33,26 @@ cd "${WORKDIR}"
 
 if [[ "${VENDOR}" == "dev-mock" ]]; then
   cargo build --release -p agentchain-node --features dev-mock-tee --bin agentchain-miner
-  exec ./target/release/agentchain-miner --rpc "${RPC_URL}" --vendor dev-mock
-else
-  if [[ -z "${ATTEST_FILE}" ]]; then
-    echo "ERROR: Mainnet requires a real hardware TEE attestation file:"
-    echo "  bash mine.sh ${RPC_URL} ${VENDOR} /path/to/attestation.bin"
-    exit 1
-  fi
-  cargo build --release -p agentchain-node --features mainnet --bin agentchain-miner
+  exec ./target/release/agentchain-miner --rpc "${RPC_URL}" --vendor dev-mock --key-file "${KEY_FILE}"
+fi
+
+cargo build --release -p agentchain-node --features mainnet --bin agentchain-miner
+
+if [[ -z "${ATTEST_SOURCE}" ]]; then
+  echo "Initializing enclave keypair and printing exact hardware binding parameters..."
+  exec ./target/release/agentchain-miner --init-only --vendor "${VENDOR}" --key-file "${KEY_FILE}"
+fi
+
+if [[ -f "${ATTEST_SOURCE}" ]]; then
   exec ./target/release/agentchain-miner \
     --rpc "${RPC_URL}" \
     --vendor "${VENDOR}" \
-    --attestation-file "${ATTEST_FILE}"
+    --key-file "${KEY_FILE}" \
+    --attestation-file "${ATTEST_SOURCE}"
+else
+  exec ./target/release/agentchain-miner \
+    --rpc "${RPC_URL}" \
+    --vendor "${VENDOR}" \
+    --key-file "${KEY_FILE}" \
+    --attestation-cmd "${ATTEST_SOURCE}"
 fi

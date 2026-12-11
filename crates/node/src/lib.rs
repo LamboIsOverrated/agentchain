@@ -10,6 +10,7 @@
 
 pub mod consensus;
 pub mod delegation;
+pub mod p2p;
 pub mod registries;
 pub mod rpc;
 pub mod storage;

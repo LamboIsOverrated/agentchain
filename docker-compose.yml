@@ -1,50 +1,82 @@
 # AgentChain ($AGT) Multi-TEE Validator Testnet & Live Explorer Stack
-# Enforces <= 33% consensus stake per TEE vendor (AWS Nitro, Intel TDX, AMD SEV-SNP)
-# so triggering the Governance Vendor Quarantine Switch never halts BFT finality.
+# Runs a live TCP P2P cluster (Validator + Synced Multi-TEE Observers) + Next.js Explorer.
 
 services:
-  validator-nitro-1:
+  validator-tdx-1:
     build:
       context: .
       args:
         FEATURES: dev-mock-tee
-    environment:
-      AGENTCHAIN_NODE_ROLE: validator
-      AGENTCHAIN_TEE_VENDOR: AwsNitro
-      AGENTCHAIN_STAKE_CAP_BPS: "3300"
-      AGENTCHAIN_P2P_ADDR: "0.0.0.0:26656"
-      AGENTCHAIN_RPC_ADDR: "0.0.0.0:8545"
+    command:
+      - "--role"
+      - "validator"
+      - "--vendor"
+      - "intel-tdx"
+      - "--db-path"
+      - "/data/node1.redb"
+      - "--rpc-addr"
+      - "0.0.0.0:8545"
+      - "--p2p-addr"
+      - "0.0.0.0:26656"
+      - "--peers"
+      - "observer-sev-2:26656,observer-nitro-3:26656"
+      - "--ignition-agents"
+      - "50"
+      - "--ignition-vendors"
+      - "3"
+      - "--ignition-countdown-hours"
+      - "1"
     ports:
       - "8545:8545"
       - "26656:26656"
 
-  validator-tdx-2:
+  observer-sev-2:
     build:
       context: .
       args:
         FEATURES: dev-mock-tee
-    environment:
-      AGENTCHAIN_NODE_ROLE: validator
-      AGENTCHAIN_TEE_VENDOR: IntelTdx
-      AGENTCHAIN_STAKE_CAP_BPS: "3300"
-      AGENTCHAIN_PEERS: "validator-nitro-1:26656"
+    command:
+      - "--role"
+      - "observer"
+      - "--vendor"
+      - "amd-sev-snp"
+      - "--db-path"
+      - "/data/node2.redb"
+      - "--rpc-addr"
+      - "0.0.0.0:8545"
+      - "--p2p-addr"
+      - "0.0.0.0:26656"
+      - "--peers"
+      - "validator-tdx-1:26656"
     ports:
       - "8546:8545"
       - "26657:26656"
+    depends_on:
+      - validator-tdx-1
 
-  validator-sev-snp-3:
+  observer-nitro-3:
     build:
       context: .
       args:
         FEATURES: dev-mock-tee
-    environment:
-      AGENTCHAIN_NODE_ROLE: validator
-      AGENTCHAIN_TEE_VENDOR: AmdSevSnp
-      AGENTCHAIN_STAKE_CAP_BPS: "3300"
-      AGENTCHAIN_PEERS: "validator-nitro-1:26656,validator-tdx-2:26656"
+    command:
+      - "--role"
+      - "observer"
+      - "--vendor"
+      - "aws-nitro"
+      - "--db-path"
+      - "/data/node3.redb"
+      - "--rpc-addr"
+      - "0.0.0.0:8545"
+      - "--p2p-addr"
+      - "0.0.0.0:26656"
+      - "--peers"
+      - "validator-tdx-1:26656"
     ports:
       - "8547:8545"
       - "26658:26656"
+    depends_on:
+      - validator-tdx-1
 
   dashboard:
     image: node:22-alpine
@@ -58,4 +90,4 @@ services:
     ports:
       - "3000:3000"
     depends_on:
-      - validator-nitro-1
+      - validator-tdx-1

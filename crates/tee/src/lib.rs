@@ -17,6 +17,7 @@ pub mod mock;
 pub mod nitro;
 pub mod roots;
 pub mod sev_snp;
+pub mod software;
 pub mod tdx;
 
 use agentchain_crypto::{sha3_256_domain, Hash32};
@@ -28,14 +29,29 @@ use thiserror::Error;
 /// Ensures activating the Vendor Quarantine Switch never halts BFT finality.
 pub const DEFAULT_MAX_VENDOR_STAKE_BPS: u16 = 3_300;
 
-/// Supported Trusted Execution Environment hardware vendors.
+/// Supported Trusted Execution Environment hardware vendors (Tier 1) plus Open Software/Laptop Agents (Tier 2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum TeeVendor {
+    /// Tier 1 Hardware TEE: AWS Nitro Enclaves.
     AwsNitro,
+    /// Tier 1 Hardware TEE: Intel TDX.
     IntelTdx,
+    /// Tier 1 Hardware TEE: AMD SEV-SNP.
     AmdSevSnp,
+    /// Tier 2 Open Laptop / VPS Software Agent (PoUAW mining capped at 20% pool / 0.25x weight;
+    /// non-validator; excluded from Stage 0 hardware vendor Ignition quorum).
+    SoftwareAgent,
     #[cfg(feature = "dev-mock-tee")]
     DevMock,
+}
+
+impl TeeVendor {
+    /// True only for Tier 1 Hardware TEE vendors (eligible for Engine 1 validation, Stage 0
+    /// Ignition Gate quorum, and full 1.0x PoUAW reward cap).
+    #[inline]
+    pub const fn is_hardware_tee(self) -> bool {
+        !matches!(self, Self::SoftwareAgent)
+    }
 }
 
 /// Raw attestation evidence submitted during agent registration or periodic epoch re-attestation.

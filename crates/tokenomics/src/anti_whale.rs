@@ -9,12 +9,45 @@ use agentchain_crypto::Address;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
+/// Maximum share of an hourly PoUAW emission pool claimable collectively by Tier 2 Open Laptop /
+/// SoftwareAgent miners (`20%` = `2,000 bps`). Hardware TEEs always retain `>= 80%`.
+pub const SOFTWARE_TIER_MAX_POOL_BPS: u64 = 2_000;
+
+/// Per-agent hourly win cap divisor for Tier 2 SoftwareAgent miners (`0.025%` = `1 / 4,000`,
+/// exactly `0.25x` of a Hardware TEE agent's `0.1%` cap).
+pub const SOFTWARE_AGENT_HOURLY_WIN_DIVISOR: u64 = MAX_AGENT_HOURLY_WIN_DIVISOR * 4;
+
 /// Verified PoUAW winner entry eligible for a proportional share of the hourly emission pool.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VerifiedWinner {
     pub agent: Address,
     /// Deterministic task difficulty / quality score weight (`>= 1`).
     pub difficulty_weight: u64,
+    /// True for Tier 1 Hardware TEE agents (`1.0x` cap, 80%+ pool); false for Tier 2 Laptop SoftwareAgents (`0.25x` cap, <=20% pool).
+    #[serde(default = "default_true")]
+    pub is_hardware_tee: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl VerifiedWinner {
+    pub fn hardware(agent: Address, difficulty_weight: u64) -> Self {
+        Self {
+            agent,
+            difficulty_weight,
+            is_hardware_tee: true,
+        }
+    }
+
+    pub fn software(agent: Address, difficulty_weight: u64) -> Self {
+        Self {
+            agent,
+            difficulty_weight,
+            is_hardware_tee: false,
+        }
+    }
 }
 
 /// Result of distributing one hourly emission pool across verified winners under the 0.1% cap.
@@ -28,11 +61,14 @@ pub struct EpochDistribution {
     pub unallocated_rolled_back: u64,
 }
 
-/// Distribute `hourly_pool_units` proportionally across all **verified** PoUAW winners,
-/// enforcing the non-negotiable `0.1%` (`hourly_pool / 1000`) per-agent hourly win cap.
-///
-/// Duplicate submissions from the same agent in the same epoch are merged before applying the
-/// `0.1%` cap so an agent can never bypass the cap by splitting submissions.
+/// Distribute `hourly_pool_units` proportionally across all **verified** PoUAW winners under the
+/// Two-Tier Anti-Whale & Hardware-Priority Rules:
+/// - **Tier 1 (Hardware TEEs — AWS Nitro / Intel TDX / AMD SEV-SNP):** Up to `80%` reserved pool
+///   (plus any unused software tier slice if software winners don't fill 20%), each capped at `0.1%` (`1/1000`).
+/// - **Tier 2 (Open Laptop `SoftwareAgent`):** Collectively hard-capped at **`20%`** of the hourly pool,
+///   each capped at **`0.025%`** (`1/4000`, i.e., `0.25x` of a Hardware TEE).
+/// - Duplicate submissions from the same agent in the same epoch are merged before applying caps.
+/// - Unallocated remainder rolls cleanly back into `remaining_supply`.
 pub fn distribute_verified_multi_winner_pool(
     hourly_pool_units: u64,
     winners: &[VerifiedWinner],
@@ -50,40 +86,87 @@ pub fn distribute_verified_multi_winner_pool(
 
     // Aggregate weights per unique agent (preserving deterministic insertion order)
     let mut order: Vec<Address> = Vec::new();
-    let mut weights: HashMap<Address, u128> = HashMap::new();
-    let mut total_weight: u128 = 0;
+    let mut agent_info: HashMap<Address, (u128, bool)> = HashMap::new();
+    let mut hw_total_weight: u128 = 0;
+    let mut sw_total_weight: u128 = 0;
 
     for w in winners {
         if w.difficulty_weight == 0 {
             return Err(TokenomicsError::ZeroWinnerWeight);
         }
-        let entry = weights.entry(w.agent).or_insert_with(|| {
+        let entry = agent_info.entry(w.agent).or_insert_with(|| {
             order.push(w.agent);
-            0
+            (0, w.is_hardware_tee)
         });
-        *entry = entry
+        entry.0 = entry
+            .0
             .checked_add(w.difficulty_weight as u128)
             .ok_or(TokenomicsError::ArithmeticOverflow("agent weight"))?;
-        total_weight = total_weight
-            .checked_add(w.difficulty_weight as u128)
-            .ok_or(TokenomicsError::ArithmeticOverflow("total weight"))?;
+        if entry.1 {
+            hw_total_weight = hw_total_weight
+                .checked_add(w.difficulty_weight as u128)
+                .ok_or(TokenomicsError::ArithmeticOverflow("hw total weight"))?;
+        } else {
+            sw_total_weight = sw_total_weight
+                .checked_add(w.difficulty_weight as u128)
+                .ok_or(TokenomicsError::ArithmeticOverflow("sw total weight"))?;
+        }
     }
 
-    // Hard per-agent hourly win cap: 0.1% of the hour's emission pool
-    let per_agent_cap = hourly_pool_units / MAX_AGENT_HOURLY_WIN_DIVISOR;
+    // Hard Tier 2 SoftwareAgent pool budget: at most 20% of hourly_pool_units
+    let sw_budget = (((hourly_pool_units as u128) * (SOFTWARE_TIER_MAX_POOL_BPS as u128)) / 10_000) as u64;
+    let sw_per_agent_cap = hourly_pool_units / SOFTWARE_AGENT_HOURLY_WIN_DIVISOR;
+    let hw_per_agent_cap = hourly_pool_units / MAX_AGENT_HOURLY_WIN_DIVISOR;
+
+    // Step 1: Allocate Tier 2 SoftwareAgent payouts (bounded by sw_budget AND sw_per_agent_cap)
+    let mut sw_payouts: HashMap<Address, u64> = HashMap::new();
+    let mut sw_distributed: u64 = 0;
+    if sw_total_weight > 0 && sw_budget > 0 {
+        for &agent in &order {
+            let (w, is_hw) = agent_info[&agent];
+            if !is_hw {
+                let raw = (((sw_budget as u128) * w) / sw_total_weight) as u64;
+                let capped = raw.min(sw_per_agent_cap).min(sw_budget - sw_distributed);
+                sw_distributed = sw_distributed
+                    .checked_add(capped)
+                    .ok_or(TokenomicsError::ArithmeticOverflow("sw_distributed"))?;
+                sw_payouts.insert(agent, capped);
+            }
+        }
+    }
+
+    // Step 2: Allocate Tier 1 Hardware TEE payouts from remaining pool (>= 80% guaranteed!)
+    let hw_budget = hourly_pool_units - sw_distributed;
+    let mut hw_payouts: HashMap<Address, u64> = HashMap::new();
+    let mut hw_distributed: u64 = 0;
+    if hw_total_weight > 0 && hw_budget > 0 {
+        for &agent in &order {
+            let (w, is_hw) = agent_info[&agent];
+            if is_hw {
+                let raw = (((hw_budget as u128) * w) / hw_total_weight) as u64;
+                let capped = raw.min(hw_per_agent_cap).min(hw_budget - hw_distributed);
+                hw_distributed = hw_distributed
+                    .checked_add(capped)
+                    .ok_or(TokenomicsError::ArithmeticOverflow("hw_distributed"))?;
+                hw_payouts.insert(agent, capped);
+            }
+        }
+    }
+
     let mut payouts = Vec::with_capacity(order.len());
-    let mut total_distributed: u64 = 0;
-
     for agent in order {
-        let w = weights[&agent];
-        let raw_share = ((hourly_pool_units as u128) * w) / total_weight;
-        let capped = (raw_share as u64).min(per_agent_cap);
-        total_distributed = total_distributed
-            .checked_add(capped)
-            .ok_or(TokenomicsError::ArithmeticOverflow("total_distributed"))?;
-        payouts.push((agent, capped));
+        let (_, is_hw) = agent_info[&agent];
+        let amt = if is_hw {
+            hw_payouts.get(&agent).copied().unwrap_or(0)
+        } else {
+            sw_payouts.get(&agent).copied().unwrap_or(0)
+        };
+        payouts.push((agent, amt));
     }
 
+    let total_distributed = hw_distributed
+        .checked_add(sw_distributed)
+        .ok_or(TokenomicsError::ArithmeticOverflow("total_distributed"))?;
     let unallocated_rolled_back = hourly_pool_units
         .checked_sub(total_distributed)
         .ok_or(TokenomicsError::ArithmeticOverflow("unallocated_rolled_back"))?;
@@ -279,10 +362,7 @@ mod tests {
 
         // 10 winners -> each capped at 0.1% (10M), total 100M distributed, 9.9B rolled back
         let winners: Vec<_> = (1..=10u8)
-            .map(|i| VerifiedWinner {
-                agent: addr(i),
-                difficulty_weight: 100,
-            })
+            .map(|i| VerifiedWinner::hardware(addr(i), 100))
             .collect();
 
         let dist = distribute_verified_multi_winner_pool(hour1_pool, &winners).unwrap();
@@ -295,14 +375,44 @@ mod tests {
     }
 
     #[test]
+    fn two_tier_pool_caps_1000_laptop_sybil_swarm_at_20_percent_and_preserves_80_percent_for_hardware_tees() {
+        let pool = 1_000_000_000 * BASE_UNITS_PER_AGT; // 1B $AGT
+        let mut winners = Vec::new();
+        // 1,000 Tier 2 laptop SoftwareAgents swarm the epoch
+        for i in 0..1_000u16 {
+            let mut a = [0u8; 32];
+            a[0..2].copy_from_slice(&i.to_be_bytes());
+            winners.push(VerifiedWinner::software(a, 100));
+        }
+        // Plus 10 Tier 1 Hardware TEE agents
+        for i in 1..=10u8 {
+            let mut a = [0xFFu8; 32];
+            a[31] = i;
+            winners.push(VerifiedWinner::hardware(a, 100));
+        }
+
+        let dist = distribute_verified_multi_winner_pool(pool, &winners).unwrap();
+        let sw_sum: u64 = dist.payouts[..1_000].iter().map(|(_, p)| *p).sum();
+        let hw_sum: u64 = dist.payouts[1_000..].iter().map(|(_, p)| *p).sum();
+
+        // Software swarm is strictly capped at <= 20% of the hourly pool (200M $AGT)
+        assert!(sw_sum <= pool / 5);
+        assert_eq!(sw_sum, pool / 5);
+        // Each individual laptop agent is capped at 0.025% (250k) vs 0.1% (1M) for Hardware TEEs
+        assert!(dist.payouts[0].1 <= pool / 4_000);
+        // Hardware TEE agents receive their full 0.1% cap (4x higher than software agents!)
+        assert_eq!(hw_sum, 10 * (pool / 1_000));
+    }
+
+    #[test]
     fn duplicate_agent_entries_cannot_bypass_0_1_percent_cap() {
         let pool = 1_000_000 * BASE_UNITS_PER_AGT;
         let cap = pool / 1_000;
         let whale = addr(99);
         let winners = vec![
-            VerifiedWinner { agent: whale, difficulty_weight: 500 },
-            VerifiedWinner { agent: whale, difficulty_weight: 500 },
-            VerifiedWinner { agent: addr(2), difficulty_weight: 100 },
+            VerifiedWinner::hardware(whale, 500),
+            VerifiedWinner::hardware(whale, 500),
+            VerifiedWinner::hardware(addr(2), 100),
         ];
         let dist = distribute_verified_multi_winner_pool(pool, &winners).unwrap();
         let whale_payout = dist.payouts.iter().find(|(a, _)| *a == whale).unwrap().1;

@@ -259,11 +259,22 @@ impl HumanDelegationGate {
         self.passes.values().filter(|p| p.is_active(now_secs)).count()
     }
 
-    /// Count distinct active TEE hardware vendors represented by non-expired, non-revoked agents.
+    /// Count active Tier 1 Hardware TEE agents (strictly excludes Tier 2 SoftwareAgent laptop miners
+    /// so software swarms can never prematurely arm the Stage 0 Ignition Gate).
+    #[inline]
+    pub fn active_hardware_tee_count(&self, now_secs: u64) -> usize {
+        self.passes
+            .values()
+            .filter(|p| p.is_active(now_secs) && p.tee_vendor.is_hardware_tee())
+            .count()
+    }
+
+    /// Count distinct active Tier 1 Hardware TEE vendors represented by non-expired, non-revoked agents.
+    /// Strictly excludes `TeeVendor::SoftwareAgent` so laptop miners cannot spoof hardware vendor diversity.
     pub fn distinct_active_vendors(&self, now_secs: u64) -> u32 {
         let mut vendors = std::collections::HashSet::new();
         for p in self.passes.values() {
-            if p.is_active(now_secs) {
+            if p.is_active(now_secs) && p.tee_vendor.is_hardware_tee() {
                 vendors.insert(p.tee_vendor);
             }
         }

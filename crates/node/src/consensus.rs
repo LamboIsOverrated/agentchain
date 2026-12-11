@@ -529,11 +529,12 @@ impl ChainNode {
                     self.ledger.lock_stake(sender, required_stake)?;
                 }
                 self.current_epoch_registrations += 1;
-                // Update Stage 0 Ignition Gate quorum immediately on every new TEE agent registration
-                let active_agents = self.delegation_gate.active_count(timestamp_secs) as u32;
+                // Update Stage 0 Ignition Gate quorum strictly from Tier 1 Hardware TEE agents & vendors
+                // (Tier 2 laptop SoftwareAgents cannot game or prematurely arm the Stage 0 Ignition Gate)
+                let active_hw_agents = self.delegation_gate.active_hardware_tee_count(timestamp_secs) as u32;
                 let distinct_vendors = self.delegation_gate.distinct_active_vendors(timestamp_secs);
                 self.emission
-                    .update_ignition_quorum(active_agents, distinct_vendors);
+                    .update_ignition_quorum(active_hw_agents, distinct_vendors);
                 Ok(())
             }
             TransactionKind::RevokeAgent {
@@ -566,6 +567,9 @@ impl ChainNode {
                     return Err(NodeError::MissingOrRevokedAgentPass);
                 }
                 let vendor = pass.tee_vendor;
+                if !vendor.is_hardware_tee() {
+                    return Err(NodeError::ValidatorRequiresHardwareTee);
+                }
                 let pubkey = pass.agent_pubkey.clone();
 
                 // Check ≤33% per-vendor BFT stake cap (only enforced once >= 3 vendors / non-bootstrap stake)
@@ -708,10 +712,12 @@ impl ChainNode {
 
                 match verify_result {
                     Ok(outcome) if outcome.passed => {
+                        let is_hw_tee = pass.tee_vendor.is_hardware_tee();
                         self.mining_tracker.record_win(sender, timestamp_secs);
                         self.current_epoch_winners.push(VerifiedWinner {
                             agent: sender,
                             difficulty_weight: outcome.quality_score.max(1),
+                            is_hardware_tee: is_hw_tee,
                         });
                         let solve_blocks = block_height.saturating_sub(self.current_epoch_start_height);
                         self.current_epoch_solve_blocks_sum = self
@@ -914,12 +920,12 @@ impl ChainNode {
         &mut self,
         current_height: u64,
     ) -> Result<Option<(HourlyEmission, EpochDistribution)>, NodeError> {
-        // Refresh Stage 0 Ignition Gate quorum before computing this epoch's emission
+        // Refresh Stage 0 Ignition Gate quorum strictly from active Tier 1 Hardware TEE agents & vendors
         let now = self.next_block_timestamp();
-        let active_agents = self.delegation_gate.active_count(now) as u32;
+        let active_hw_agents = self.delegation_gate.active_hardware_tee_count(now) as u32;
         let distinct_vendors = self.delegation_gate.distinct_active_vendors(now);
         self.emission
-            .update_ignition_quorum(active_agents, distinct_vendors);
+            .update_ignition_quorum(active_hw_agents, distinct_vendors);
 
         let preview = self.emission.preview_next_hour();
         let winner_count = self.current_epoch_winners.len() as u32;

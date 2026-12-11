@@ -88,6 +88,7 @@ async fn main() {
     policy.allow_measurement(TeeVendor::DevMock, measurement.clone());
     let mut hub = TeeAttestationHub::new(policy);
     hub.register_verifier(Box::new(DevMockTeeVerifier));
+    hub.register_verifier(Box::new(agentchain_tee::software::SoftwareAgentVerifier));
 
     let mut cfg = NodeConfig::default();
     cfg.genesis_timestamp_secs = now;

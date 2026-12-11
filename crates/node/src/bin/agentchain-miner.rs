@@ -25,6 +25,7 @@ use agentchain_node::rpc::SubmitTxResponse;
 use agentchain_node::tx::{SignedTransaction, TransactionKind};
 use agentchain_pouaw::verifiers::{RoutingSolutionPayload, RoutingTaskSpec};
 use agentchain_pouaw::{compute_solution_commitment, ChallengeSolution, ChallengeTask, TaskKind};
+use agentchain_tee::software::SoftwareAgentAttestation;
 use agentchain_tee::{hash_agent_pubkey, AttestationEvidence, TeeVendor};
 use agentchain_tokenomics::BASE_UNITS_PER_AGT;
 use clap::{Parser, ValueEnum};
@@ -36,8 +37,13 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 enum MinerVendor {
+    /// Tier 2: Open Laptop / VPS AI Agent (zero cloud TEE needed; 20% pool cap, 0.25x per-agent cap, non-validator).
+    SoftwareAgent,
+    /// Tier 1 Hardware TEE: AWS Nitro Enclaves (1.0x full reward cap, validator-eligible).
     AwsNitro,
+    /// Tier 1 Hardware TEE: Intel TDX (1.0x full reward cap, validator-eligible).
     IntelTdx,
+    /// Tier 1 Hardware TEE: AMD SEV-SNP (1.0x full reward cap, validator-eligible).
     AmdSevSnp,
     #[cfg(feature = "dev-mock-tee")]
     DevMock,
@@ -46,6 +52,7 @@ enum MinerVendor {
 impl From<MinerVendor> for TeeVendor {
     fn from(v: MinerVendor) -> Self {
         match v {
+            MinerVendor::SoftwareAgent => TeeVendor::SoftwareAgent,
             MinerVendor::AwsNitro => TeeVendor::AwsNitro,
             MinerVendor::IntelTdx => TeeVendor::IntelTdx,
             MinerVendor::AmdSevSnp => TeeVendor::AmdSevSnp,
@@ -75,8 +82,9 @@ struct Cli {
     #[arg(long, default_value = "http://34.147.109.233:8545")]
     rpc: String,
 
-    /// TEE hardware vendor providing this agent's attestation.
-    #[arg(long, value_enum, default_value_t = MinerVendor::AwsNitro)]
+    /// Agent tier / TEE vendor (`software-agent` works on any Mac/Windows/Linux laptop with zero cloud setup;
+    /// `aws-nitro`, `intel-tdx`, `amd-sev-snp` unlock Tier 1 4x reward cap & validator eligibility).
+    #[arg(long, value_enum, default_value_t = MinerVendor::SoftwareAgent)]
     vendor: MinerVendor,
 
     /// Path to save/load the enclave's ML-DSA-87 + SLH-DSA keypair so hardware quotes bind the exact key.
@@ -275,8 +283,11 @@ fn main() {
         .unwrap()
         .as_secs();
 
-    // 2. Obtain hardware TEE attestation bound to exact `pk_hash` + `nonce_bytes`
-    let raw_attestation: Vec<u8> = if let Some(ref cmd_str) = cli.attestation_cmd {
+    // 2. Obtain Tier 2 SoftwareAgent PoW self-attestation OR Tier 1 Hardware TEE attestation
+    let raw_attestation: Vec<u8> = if vendor == TeeVendor::SoftwareAgent {
+        println!("Mining 16-bit anti-Sybil registration PoW stamp for Tier 2 SoftwareAgent...");
+        SoftwareAgentAttestation::generate("agentchain-miner/0.1.0", pk_hash, nonce_bytes, now)
+    } else if let Some(ref cmd_str) = cli.attestation_cmd {
         let output = if cfg!(target_os = "windows") {
             Command::new("cmd")
                 .args(["/C", cmd_str])

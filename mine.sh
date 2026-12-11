@@ -1,24 +1,22 @@
 #!/usr/bin/env bash
-# AgentChain ($AGT) Mainnet — One-Line Enclave Agent Miner Launcher
+# AgentChain ($AGT) Mainnet — One-Line AI Agent Miner (Mac / Linux / Cloud TEE)
 #
-# Automated 1-step inside a hardware TEE enclave (passes AGENTCHAIN_PUBKEY_HASH & AGENTCHAIN_NONCE to quote_cmd):
-#   curl -fsSL https://raw.githubusercontent.com/LamboIsOverrated/agentchain/main/mine.sh | \
-#     bash -s -- http://34.147.109.233:8545 aws-nitro "nitro-attest-helper --pubkey-hash \$AGENTCHAIN_PUBKEY_HASH --nonce \$AGENTCHAIN_NONCE"
+# Tier 2 (Regular Mac/Linux Laptop — zero AWS/GCP setup needed, mines real $AGT at 0.25x / 20% pool cap):
+#   curl -fsSL https://raw.githubusercontent.com/LamboIsOverrated/agentchain/main/mine.sh | bash
 #
-# Or 2-step with a saved key + pre-bound hardware quote file:
-#   agentchain-miner --init-only --key-file ./agent.key.json
-#   # Generate hardware quote binding printed Pubkey Hash & Quote Nonce -> ./attestation.cose
+# Tier 1 (Hardware TEE Enclave — 1.0x full cap & validator-eligible):
 #   curl -fsSL https://raw.githubusercontent.com/LamboIsOverrated/agentchain/main/mine.sh | \
-#     bash -s -- http://34.147.109.233:8545 aws-nitro ./attestation.cose ./agent.key.json
+#     bash -s -- http://34.147.109.233:8545 aws-nitro "<enclave-quote-cmd-or-quote-file>"
 set -euo pipefail
 
 RPC_URL="${1:-http://34.147.109.233:8545}"
-VENDOR="${2:-aws-nitro}"
+VENDOR="${2:-software-agent}"
 ATTEST_SOURCE="${3:-}"
 KEY_FILE="${4:-${HOME}/.agentchain-miner/agent-miner.key.json}"
 WORKDIR="${HOME}/.agentchain-miner"
 
 if ! command -v cargo >/dev/null 2>&1; then
+  echo "Installing Rust toolchain..."
   curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
   source "${HOME}/.cargo/env"
 fi
@@ -38,8 +36,15 @@ fi
 
 cargo build --release -p agentchain-node --features mainnet --bin agentchain-miner
 
+if [[ "${VENDOR}" == "software-agent" ]]; then
+  exec ./target/release/agentchain-miner \
+    --rpc "${RPC_URL}" \
+    --vendor software-agent \
+    --key-file "${KEY_FILE}"
+fi
+
 if [[ -z "${ATTEST_SOURCE}" ]]; then
-  echo "Initializing enclave keypair and printing exact hardware binding parameters..."
+  echo "Initializing Tier 1 Hardware TEE enclave keypair..."
   exec ./target/release/agentchain-miner --init-only --vendor "${VENDOR}" --key-file "${KEY_FILE}"
 fi
 

@@ -64,6 +64,8 @@ pub enum NodeError {
     UnauthorizedRevocation,
     #[error("no eligible non-quarantined TEE validators available to produce block")]
     NoEligibleValidators,
+    #[error("Engine 1 validators require Tier 1 Hardware TEE attestation (SoftwareAgent cannot validate)")]
+    ValidatorRequiresHardwareTee,
     #[error("invalid block timestamp: expected >= {expected}, got {actual}")]
     InvalidBlockTimestamp { expected: u64, actual: u64 },
     #[error("no pending PoUAW commitment found for agent & task")]

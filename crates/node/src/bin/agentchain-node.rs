@@ -24,6 +24,7 @@ use agentchain_node::BLOCK_TIME_SECS;
 use agentchain_tee::nitro::AwsNitroVerifier;
 use agentchain_tee::roots::parse_root_ca_pem;
 use agentchain_tee::sev_snp::AmdSevSnpVerifier;
+use agentchain_tee::software::SoftwareAgentVerifier;
 use agentchain_tee::tdx::IntelTdxVerifier;
 use agentchain_tee::{GovernanceTeePolicy, TeeAttestationHub, TeeVendor};
 use agentchain_tokenomics::{
@@ -144,6 +145,10 @@ fn build_tee_hub(cli: &Cli) -> TeeAttestationHub {
             .expect("parse sev ark pem");
         hub.register_verifier(Box::new(AmdSevSnpVerifier::new(root.der_bytes)));
     }
+
+    // Always enable Tier 2 Open Software/Laptop Agent PoUAW mining (capped at 20% pool,
+    // 0.25x per-agent cap, strictly non-validator, excluded from Stage 0 hardware Ignition Gate).
+    hub.register_verifier(Box::new(SoftwareAgentVerifier));
 
     #[cfg(feature = "dev-mock-tee")]
     {

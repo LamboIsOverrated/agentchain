@@ -3,7 +3,7 @@
 use crate::consensus::ChainNode;
 use crate::registries::ReputationSummary;
 use crate::tx::SignedTransaction;
-use agentchain_tokenomics::emission::EmissionGear;
+use agentchain_tokenomics::emission::{EmissionGear, IgnitionSnapshot};
 use agentchain_tokenomics::{GEAR1_TARGET_MINED_UNITS, MAX_SUPPLY_UNITS};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Query, State};
@@ -96,6 +96,9 @@ pub struct NodeStatusResponse {
     pub gear1_target_units: u64,
     pub gear1_progress_pct: f64,
     pub hourly_decay_pct: f64,
+    pub daily_decay_pct: f64,
+    pub stage1_hours_elapsed: u64,
+    pub ignition: IgnitionSnapshot,
     pub next_hour_emission_units: u64,
     pub elapsed_hours: u64,
     pub current_gear: EmissionGear,
@@ -212,7 +215,19 @@ fn snapshot_status(state: &RpcState) -> NodeStatusResponse {
         max_supply_units: MAX_SUPPLY_UNITS,
         gear1_target_units: GEAR1_TARGET_MINED_UNITS,
         gear1_progress_pct,
-        hourly_decay_pct: if guard.emission.is_in_gear2() { 0.0 } else { 1.0 },
+        hourly_decay_pct: if guard.emission.is_in_gear2() || guard.emission.is_in_ignition_gate() {
+            0.0
+        } else {
+            guard.emission.config.stage1_hourly_decay_pct()
+        },
+        daily_decay_pct: if guard.emission.is_in_gear2() || guard.emission.is_in_ignition_gate() {
+            0.0
+        } else {
+            let hr = guard.emission.config.stage1_hourly_decay_pct() / 100.0;
+            (1.0 - (1.0 - hr).powi(24)) * 100.0
+        },
+        stage1_hours_elapsed: guard.emission.stage1_hours_elapsed(),
+        ignition: guard.emission.ignition_snapshot(),
         next_hour_emission_units: preview.pool_units,
         elapsed_hours: guard.emission.elapsed_hours,
         current_gear: guard.emission.current_gear(),

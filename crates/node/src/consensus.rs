@@ -529,6 +529,11 @@ impl ChainNode {
                     self.ledger.lock_stake(sender, required_stake)?;
                 }
                 self.current_epoch_registrations += 1;
+                // Update Stage 0 Ignition Gate quorum immediately on every new TEE agent registration
+                let active_agents = self.delegation_gate.active_count(timestamp_secs) as u32;
+                let distinct_vendors = self.delegation_gate.distinct_active_vendors(timestamp_secs);
+                self.emission
+                    .update_ignition_quorum(active_agents, distinct_vendors);
                 Ok(())
             }
             TransactionKind::RevokeAgent {
@@ -909,6 +914,13 @@ impl ChainNode {
         &mut self,
         current_height: u64,
     ) -> Result<Option<(HourlyEmission, EpochDistribution)>, NodeError> {
+        // Refresh Stage 0 Ignition Gate quorum before computing this epoch's emission
+        let now = self.next_block_timestamp();
+        let active_agents = self.delegation_gate.active_count(now) as u32;
+        let distinct_vendors = self.delegation_gate.distinct_active_vendors(now);
+        self.emission
+            .update_ignition_quorum(active_agents, distinct_vendors);
+
         let preview = self.emission.preview_next_hour();
         let winner_count = self.current_epoch_winners.len() as u32;
 
@@ -1026,6 +1038,7 @@ mod tests {
         let mut cfg = NodeConfig::default();
         cfg.blocks_per_epoch = 4; // Fast 4-block epoch for integration test
         cfg.min_task_posting_fee_units = 0;
+        cfg.emission = EmissionConfig::legacy_12d_sprint(false);
 
         (ChainNode::new(cfg, hub, vec![validator]), val_kp)
     }

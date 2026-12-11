@@ -93,6 +93,12 @@ async fn main() {
     cfg.genesis_timestamp_secs = now;
     cfg.blocks_per_epoch = 6; // 12-second fast devnet epochs for live dashboard visibility
     cfg.min_task_posting_fee_units = 0;
+    // Live devnet 3-Stage Fair-Launch Curve: arms at 50 agents with a 2-epoch visible countdown,
+    // then ignites live into the 30-Day Genesis Sprint (-0.415%/hr ≈ -10%/day)!
+    cfg.emission.enable_ignition_gate = true;
+    cfg.emission.ignition_required_agents = 50;
+    cfg.emission.ignition_required_vendors = 1;
+    cfg.emission.ignition_countdown_hours = 2;
 
     let mut chain = ChainNode::new(
         cfg,

@@ -18,12 +18,13 @@
    - Zero pre-mine, zero founder allocation, zero airdrops.
    - **Hard Cap:** `1,000,000,000,000` $AGT (`10^18` base units at 6 decimals), stored natively in `u64` with `u128` intermediate math and checked arithmetic throughout.
    - **Genesis Bootstrap:** Epoch 0 launches with an attested genesis validator set and a zero-$AGT onboarding grace threshold (or external collateral bond adapter) until mined $AGT exceeds the bootstrap liquidity floor, activating full $AGT staking, floating registration stake, and burn-to-mine fees.
-4. **Two-Gear Deterministic Emission Engine (`crates/tokenomics`):**
-   - **Gear 1 — Genesis Sprint (0% → exact 95% / 950B $AGT):**
-     - Emits `remaining_pool / 100` (1% per hour, starting at `10B $AGT` in Hour 1).
-     - Clamped cleanly at exact `950,000,000,000` $AGT (Hour 298 completes the remaining `36.62M` tail or clamps cleanly on crossing `95%`), guaranteeing Gear 2 starts with exact `50,000,000,000` $AGT.
-     - Optional `enable_30d_bridge: bool`: when enabled, initiates a smooth exponential 30-day (720-hour) taper *drawn inside the Gear 1 budget before 95%* so the 1T hard cap is never exceeded and Gear 2 retains its full `50B $AGT`.
-   - **Gear 2 — ~1,000-Year Scarcity Tail (Final 5% / 50B $AGT):**
+4. **3-Stage Deterministic Fair-Launch Emission Engine (`crates/tokenomics`):**
+   - **Stage 0 — Ignition Gate (`0%` → `≤ 1%` / `10B $AGT` max warmup):**
+     - Flat `1M $AGT/hr` warmup drip blocking Day-1 stealth capture until **≥ 1,000 verified TEE agents** across **≥ 3 hardware vendors** lock in AND a **public 48-hour countdown** completes.
+   - **Stage 1 — 30-Day Genesis Sprint (`1%` → exact `95%` / `950B $AGT`):**
+     - Decays exponentially by **`0.415%/hr` (`~10%` every 24 hours)** across **~720 hours (30 days)**, clamped cleanly at exact `950,000,000,000` $AGT so Stage 2 always starts with exact `50,000,000,000` $AGT.
+     - Optional `enable_30d_bridge: bool` smoothly tapers inside Stage 1 before 95% so the 1T hard cap is never exceeded.
+   - **Stage 2 — ~1,000-Year Scarcity Tail (Final `5%` / `50B $AGT`):**
      - Halving interval: `236,520` hourly epochs (27 years).
      - Era 1 base rate: `105,699,306,612` base units/hour (`~105,699.31 $AGT/hr`), halving via right-shift across **37 active eras (36 halvings, ~999 years)** until hourly issuance reaches `0` base units.
    - **Verified Multi-Winner Pool & Anti-Whale Defenses:**

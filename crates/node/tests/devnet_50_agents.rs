@@ -110,6 +110,7 @@ fn fifty_agent_devnet_pouaw_x402_cloning_paymaster_and_private_data_isolation() 
     let mut cfg = NodeConfig::default();
     cfg.blocks_per_epoch = 4; // 4 blocks per fast test epoch
     cfg.min_task_posting_fee_units = 0;
+    cfg.emission = agentchain_tokenomics::emission::EmissionConfig::legacy_12d_sprint(false);
 
     let mut node = ChainNode::new(cfg, tee_hub, vec![genesis_validator]);
     let now = node.config.genesis_timestamp_secs;

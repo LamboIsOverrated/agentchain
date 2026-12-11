@@ -24,6 +24,22 @@ pub const MAX_SUPPLY_AGT: u64 = 1_000_000_000_000;
 /// Hard supply cap in base units (`10^18`, safely `< u64::MAX ≈ 1.84467 × 10^19`).
 pub const MAX_SUPPLY_UNITS: u64 = MAX_SUPPLY_AGT * BASE_UNITS_PER_AGT;
 
+/// Stage 0 Ignition Gate hard warmup ceiling: max 1% of total supply (`10B` $AGT).
+pub const IGNITION_WARMUP_CAP_UNITS: u64 = 10_000_000_000 * BASE_UNITS_PER_AGT;
+/// Stage 0 flat warmup emission per hourly epoch (`1M` $AGT/hr) so early agents test & bootstrap.
+pub const IGNITION_WARMUP_HOURLY_RATE_UNITS: u64 = 1_000_000 * BASE_UNITS_PER_AGT;
+/// Default Stage 0 quorum: 1,000 verified TEE agents online.
+pub const DEFAULT_IGNITION_AGENT_QUORUM: u32 = 1_000;
+/// Default Stage 0 hardware diversity quorum: >= 3 distinct TEE vendors (AWS Nitro, Intel TDX, AMD SEV-SNP).
+pub const DEFAULT_IGNITION_VENDOR_QUORUM: u32 = 3;
+/// Default Stage 0 public countdown after hitting quorum: 48 hourly epochs (48 hours).
+pub const DEFAULT_IGNITION_COUNTDOWN_HOURS: u64 = 48;
+
+/// Stage 1 (30-Day Genesis Sprint) hourly decay fixed-point fraction: `415 / 100_000` (`0.415%/hr` ≈ `-10%/day`).
+/// Reaches exact 95% (`950B $AGT`) in ~720 hours (30 days).
+pub const STAGE1_30D_DECAY_NUM: u64 = 415;
+pub const STAGE1_30D_DECAY_DEN: u64 = 100_000;
+
 /// Gear 1 target cumulative issuance: exact 95% (`950B` $AGT = `9.5 × 10^17` base units).
 pub const GEAR1_TARGET_MINED_UNITS: u64 = 950_000_000_000 * BASE_UNITS_PER_AGT;
 /// Gear 2 scarcity tail allocation: exact 5% (`50B` $AGT = `5 × 10^16` base units).

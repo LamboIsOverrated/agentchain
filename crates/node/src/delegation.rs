@@ -258,4 +258,15 @@ impl HumanDelegationGate {
     pub fn active_count(&self, now_secs: u64) -> usize {
         self.passes.values().filter(|p| p.is_active(now_secs)).count()
     }
+
+    /// Count distinct active TEE hardware vendors represented by non-expired, non-revoked agents.
+    pub fn distinct_active_vendors(&self, now_secs: u64) -> u32 {
+        let mut vendors = std::collections::HashSet::new();
+        for p in self.passes.values() {
+            if p.is_active(now_secs) {
+                vendors.insert(p.tee_vendor);
+            }
+        }
+        vendors.len() as u32
+    }
 }

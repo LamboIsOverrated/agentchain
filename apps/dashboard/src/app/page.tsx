@@ -2,6 +2,17 @@
 
 import { useEffect, useMemo, useState } from "react";
 
+interface IgnitionSnapshot {
+  enabled: boolean;
+  active_agents: number;
+  required_agents: number;
+  distinct_vendors: number;
+  required_vendors: number;
+  armed: boolean;
+  countdown_hours_remaining: number;
+  ignited: boolean;
+}
+
 interface NodeStatus {
   height: number;
   latest_block_hash: string;
@@ -11,6 +22,9 @@ interface NodeStatus {
   gear1_target_units: number;
   gear1_progress_pct: number;
   hourly_decay_pct: number;
+  daily_decay_pct: number;
+  stage1_hours_elapsed: number;
+  ignition: IgnitionSnapshot;
   next_hour_emission_units: number;
   elapsed_hours: number;
   difficulty_level: number;
@@ -91,8 +105,20 @@ const PREVIEW_STATUS: NodeStatus = {
   max_supply_units: 1_000_000_000_000 * BASE_UNITS,
   gear1_target_units: 950_000_000_000 * BASE_UNITS,
   gear1_progress_pct: 0,
-  hourly_decay_pct: 1.0,
-  next_hour_emission_units: 10_000_000_000 * BASE_UNITS,
+  hourly_decay_pct: 0.415,
+  daily_decay_pct: 9.5,
+  stage1_hours_elapsed: 0,
+  ignition: {
+    enabled: true,
+    active_agents: 0,
+    required_agents: 1000,
+    distinct_vendors: 0,
+    required_vendors: 3,
+    armed: false,
+    countdown_hours_remaining: 48,
+    ignited: false,
+  },
+  next_hour_emission_units: 1_000_000 * BASE_UNITS,
   elapsed_hours: 0,
   difficulty_level: 1,
   active_validators: 1,
@@ -207,26 +233,62 @@ export default function DashboardPage() {
         </div>
       </header>
 
-      {/* Gear 1 -> Gear 2 FOMO Countdown Bar */}
+      {/* 3-Stage Fair-Launch Ignition Gate & 30-Day Genesis Sprint Countdown */}
       <section className="card">
         <div className="fomo-header">
           <div className="fomo-title">
-            Gear 1 → Gear 2 Genesis Sprint Countdown (0% → 95% / 950B $AGT)
+            {status.ignition?.enabled && !status.ignition?.ignited
+              ? status.ignition.armed
+                ? `STAGE 0 ARMED — 30-Day Genesis Sprint Ignites in ${status.ignition.countdown_hours_remaining}h!`
+                : `STAGE 0 IGNITION GATE — ${status.ignition.active_agents} / ${status.ignition.required_agents} TEE Agents (${status.ignition.distinct_vendors}/${status.ignition.required_vendors} Vendors)`
+              : "STAGE 1 — 30-Day Genesis Sprint Countdown (1% → 95% / 950B $AGT)"}
           </div>
           <div className="fomo-meta">
-            Decay Rate: <strong>{status.hourly_decay_pct.toFixed(1)}%/hr</strong> • Hard Cap:{" "}
-            <strong>1,000,000,000,000 $AGT (u64)</strong>
+            {status.ignition?.enabled && !status.ignition?.ignited ? (
+              <>
+                Warmup Cap: <strong>≤ 1% Supply</strong> • Next Stage: <strong>-10%/day (-0.415%/hr)</strong>
+              </>
+            ) : (
+              <>
+                Decay Rate: <strong>-{status.daily_decay_pct.toFixed(1)}%/day (-{status.hourly_decay_pct.toFixed(3)}%/hr)</strong> • Hard Cap:{" "}
+                <strong>1,000,000,000,000 $AGT (u64)</strong>
+              </>
+            )}
           </div>
         </div>
         <div className="progress-track">
           <div
             className="progress-fill"
-            style={{ width: `${Math.max(status.gear1_progress_pct, connected ? 2 : 0)}%` }}
+            style={{
+              width: `${
+                status.ignition?.enabled && !status.ignition?.ignited
+                  ? Math.min(
+                      100,
+                      Math.max(
+                        4,
+                        (status.ignition.active_agents / Math.max(1, status.ignition.required_agents)) * 100,
+                      ),
+                    )
+                  : Math.max(status.gear1_progress_pct, connected ? 2 : 0)
+              }%`,
+            }}
           />
         </div>
         <div className="fomo-stats">
           <div>
-            Gear 1 Progress: <strong>{status.gear1_progress_pct.toFixed(4)}%</strong>
+            Stage:{" "}
+            <strong>
+              {status.ignition?.enabled && !status.ignition?.ignited
+                ? status.ignition.armed
+                  ? "Stage 0 Countdown"
+                  : "Stage 0 Ignition Gate"
+                : status.gear1_progress_pct >= 100
+                  ? "Stage 2 (1,000-Yr Tail)"
+                  : "Stage 1 (30-Day Sprint)"}
+            </strong>
+          </div>
+          <div>
+            Progress to 95%: <strong>{status.gear1_progress_pct.toFixed(4)}%</strong>
           </div>
           <div>
             Total Minted: <strong>{fmtAgt(status.total_minted_units)}</strong>
@@ -238,7 +300,7 @@ export default function DashboardPage() {
             Next Hourly Pool: <strong>{fmtAgt(status.next_hour_emission_units)}</strong>
           </div>
           <div>
-            Elapsed Epochs: <strong>Hour {status.elapsed_hours} / ~298</strong>
+            Sprint Hours: <strong>{status.stage1_hours_elapsed} / 720 (30d)</strong>
           </div>
         </div>
       </section>
